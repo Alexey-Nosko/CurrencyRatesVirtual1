@@ -1,0 +1,104 @@
+package com.idf.currencyratesvirtual1.adapter;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
+import org.jsoup.nodes.DataNode;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+@Component
+public class XeAdapter {
+
+    private final String converterUrlTemplate;
+
+    public XeAdapter( @Value("${xe.converter-url-template}")
+                      String converterUrlTemplate) {
+        this.converterUrlTemplate = converterUrlTemplate;
+    }
+
+    private static final Pattern RATE_PATTERN = Pattern.compile("\"midMarketRate\"\\s*:\\s*([0-9.]+)");
+
+    public BigDecimal fetchRate(String currencyCode) throws IOException {
+        return parseRateBlocking(currencyCode);
+    }
+
+    private BigDecimal parseRateBlocking(String currencyCode) throws IOException {
+        String url = String.format(converterUrlTemplate, currencyCode.toUpperCase());
+        Document document = Jsoup.connect(url)
+                .userAgent("Mozilla/5.0 (compatible; CurrencyRatesReactor/1.0)")
+                .get();
+
+        BigDecimal fromScript = extractFromScriptJson(document);
+        if (fromScript != null) {
+            return fromScript;
+        }
+
+        BigDecimal fromDom = extractFromDom(document, currencyCode);
+        if (fromDom != null) {
+            return fromDom;
+        }
+
+        throw new IllegalStateException("Unable to parse rate for currency " + currencyCode + " from XE");
+    }
+
+    private BigDecimal extractFromScriptJson(Document document) {
+        Elements scriptElements = document.select("script[type=\"application/json\"], script");
+        for (Element script : scriptElements) {
+            for (DataNode dataNode : script.dataNodes()) {
+                String data = dataNode.getWholeData();
+                Matcher matcher = RATE_PATTERN.matcher(data);
+                if (matcher.find()) {
+                    String raw = matcher.group(1);
+                    try {
+                        return new BigDecimal(raw);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+
+            String data = script.data();
+            Matcher matcher = RATE_PATTERN.matcher(data);
+            if (matcher.find()) {
+                String raw = matcher.group(1);
+                try {
+                    return new BigDecimal(raw);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private BigDecimal extractFromDom(Document document, String currencyCode) {
+        Elements rateElements = document.select("p:matchesOwn(" + currencyCode.toUpperCase() + " = .* KZT)");
+        for (Element el : rateElements) {
+            String text = el.text();
+
+            String[] parts = text.split("=");
+            if (parts.length < 2) {
+                continue;
+            }
+            String right = parts[1].trim();
+            int spaceIdx = right.indexOf(' ');
+            if (spaceIdx > 0) {
+                right = right.substring(0, spaceIdx);
+            }
+
+            String normalized = right
+                    .replace('\u00A0', ' ')
+                    .replace(",", "");
+            try {
+                return new BigDecimal(normalized);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+}
